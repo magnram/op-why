@@ -274,7 +274,7 @@ final class Card: NSPanel {
     override func mouseDown(with event: NSEvent) { NSApp.terminate(nil) }
 }
 
-/// Requests at the same time get a place each, below one another.
+/// Requests at the same time get a place each.
 func takeSlot() -> Int {
     for i in 0..<5 {
         let fd = open(NSTemporaryDirectory() + "op-why-\(i).lock", O_CREAT | O_RDWR, 0o600)
@@ -394,8 +394,10 @@ func showPanel() {
     let size = back.fittingSize
     let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens[0]
     let area = screen.visibleFrame
-    panel.setFrame(NSRect(x: area.midX - size.width / 2,
-                          y: area.maxY - size.height - 10 - CGFloat(takeSlot()) * (size.height + 8),
+    // The 1Password prompt is in the middle of the screen. The first panel goes above it, the others along the right edge.
+    let slot = takeSlot()
+    panel.setFrame(NSRect(x: slot == 0 ? area.midX - size.width / 2 : area.maxX - size.width - 10,
+                          y: area.maxY - size.height - 4 - CGFloat(slot) * (size.height + 8),
                           width: size.width, height: size.height), display: true)
     panel.orderFrontRegardless()
     shown = panel
