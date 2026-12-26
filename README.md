@@ -14,6 +14,10 @@ the prompt waits:
 - A label shows how much the command can do: **Names only**, **Can read secrets**, **Makes changes** or **Deletes**. It comes from
   the command, not from what the caller says.
 
+Here it is above the real prompt, with the panel in Norwegian. The account name is covered:
+
+<img src="docs/prompt.png" width="480" alt="Screenshot: the op-why panel directly above the 1Password Touch ID prompt">
+
 ## Install
 
 You need macOS, the [1Password CLI](https://developer.1password.com/docs/cli) and the Xcode command line tools.

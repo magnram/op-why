@@ -10,5 +10,5 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: SKIP_WINDOW=1 ./test.sh
