@@ -1,0 +1,24 @@
+#!/bin/bash
+# op-why wrapper: shows who asks 1Password for access while Touch ID waits, then becomes the real CLI.
+# If the panel is missing or fails, the CLI works as before.
+
+real=""
+while IFS= read -r candidate; do
+  # Skip this file, and any other copy of this wrapper.
+  [ "$candidate" -ef "$0" ] && continue
+  head -c 200 "$candidate" 2>/dev/null | LC_ALL=C grep -aq "op-why wrapper" && continue
+  real="$candidate"
+  break
+done < <(type -ap op; printf '%s\n' /opt/homebrew/bin/op /usr/local/bin/op)
+
+if [ -z "$real" ] || [ ! -x "$real" ]; then
+  echo "op-why: cannot find the 1Password CLI. Install it first: https://developer.1password.com/docs/cli" >&2
+  exit 127
+fi
+
+panel="${OP_WHY_HOME:-$HOME/.local/share/op-why}/op-why"
+# Service accounts and Connect servers never ask for Touch ID.
+if [ -x "$panel" ] && [ -z "$OP_SERVICE_ACCOUNT_TOKEN$OP_CONNECT_HOST" ]; then
+  ( "$panel" "$$" "$@" </dev/null >/dev/null 2>&1 & )
+fi
+exec "$real" "$@"
