@@ -137,13 +137,20 @@ func claudeDescription(_ parents: [Proc]) -> String? {
 }
 
 /// The arguments, without values that can be secret: what follows `=`, `--session` and `--otp`.
+/// Flags that only choose what to look up keep their value.
 func safeArguments() -> String {
-    var words: [String] = [], hide = false
+    let harmless: Set = ["--fields", "--vault", "--account", "--format", "--tags", "--categories"]
+    var words: [String] = [], previous = ""
     for a in opArgs {
         if a == "--" { words.append("-- …"); break }
-        if hide { words.append("•••"); hide = false; continue }
-        if let eq = a.firstIndex(of: "=") { words.append(a[..<eq] + "=•••") } else { words.append(a) }
-        hide = a == "--session" || a == "--otp"
+        var shown = a
+        if previous == "--session" || previous == "--otp" {
+            shown = "•••"
+        } else if let eq = a.firstIndex(of: "="), !harmless.contains(previous), !harmless.contains(String(a[..<eq])) {
+            shown = a[..<eq] + "=•••"
+        }
+        words.append(shown.contains(" ") ? "\"\(shown)\"" : shown)
+        previous = a
     }
     return "op " + words.joined(separator: " ")
 }
@@ -179,12 +186,42 @@ func summary() -> String {
     case ("item", "list"): return t("Wants to list items: names, not passwords.", "Vil se listen over elementer, bare navn og ikke passord.")
     case ("item", "create"): return t("Wants to save a new item.", "Vil lagre et nytt element.")
     case ("item", "edit"): return t("Wants to change \(name).", "Vil endre \(name).")
-    case ("item", "delete"): return t("Wants to DELETE \(name).", "Vil SLETTE \(name).")
+    case ("item", "delete"): return t("Wants to delete \(name).", "Vil slette \(name).")
     case ("vault", "list"): return t("Wants to see the names of your vaults.", "Vil se navnene på hvelvene.")
     case ("document", "get"): return t("Wants to get the document \(name).", "Vil hente dokumentet \(name).")
     case ("whoami", _), ("signin", _): return t("Wants to check the sign-in.", "Vil sjekke innloggingen.")
     default: return t("Wants to use 1Password for: \(first) \(second)", "Vil bruke 1Password til: \(first) \(second)")
     }
+}
+
+/// How much the command can do. It comes from the command itself, never from the caller's own words.
+enum Reach { case names, secrets, change, delete, other }
+let reach: Reach = {
+    let first = commandWords.first ?? "", second = commandWords.dropFirst().first ?? ""
+    switch (first, second) {
+    case (_, "delete"): return .delete
+    case (_, "create"), (_, "edit"), (_, "move"), (_, "share"), (_, "grant"), (_, "revoke"): return .change
+    case ("whoami", _), (_, "list"): return .names
+    case ("read", _), ("run", _), ("inject", _), ("item", "get"), ("document", "get"): return .secrets
+    default: return .other
+    }
+}()
+let badge: (String, NSColor)? = {
+    switch reach {
+    case .names: return (t("Names only", "Bare navn"), .systemGreen)
+    case .secrets: return (t("Can read secrets", "Kan lese hemmeligheter"), .systemOrange)
+    case .change: return (t("Makes changes", "Gjør endringer"), .systemOrange)
+    case .delete: return (t("Deletes", "Sletter"), .systemRed)
+    case .other: return nil
+    }
+}()
+
+/// The outermost app, such as Claude or Terminal.
+func appPath(_ parents: [Proc]) -> String? {
+    for p in parents.reversed() {
+        if let r = p.path.range(of: ".app/") { return p.path[..<r.lowerBound] + ".app" }
+    }
+    return nil
 }
 
 func appName(_ parents: [Proc]) -> String? {
@@ -226,7 +263,7 @@ if !folder.contains("scratch-workspaces") { rows.append((t("Folder", "Mappe"), f
 let heading = title ?? (env["CLAUDECODE"] != nil ? t("Claude session without a title", "Claude-økt uten tittel") : app)
 
 if env["OP_WHY_TEXT"] != nil {   // for tests: print, no window
-    print(heading); print(app); rows.forEach { print("\($0.0): \($0.1)") }
+    print(heading); print(app); if let badge { print("[\(badge.0)]") }; rows.forEach { print("\($0.0): \($0.1)") }
     exit(0)
 }
 
@@ -256,31 +293,97 @@ func label(_ s: String, _ font: NSFont, _ color: NSColor, lines: Int, width: CGF
     return l
 }
 
-func showPanel() {
-    let clock = DateFormatter(); clock.dateFormat = "HH:mm:ss"
-    let stack = NSStackView()
-    stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 5
-    stack.edgeInsets = NSEdgeInsets(top: 14, left: 18, bottom: 14, right: 18)
-    stack.addArrangedSubview(label(t("1Password is waiting for you", "1Password venter på deg") + " · \(app) · \(clock.string(from: Date()))",
-                                   .systemFont(ofSize: 11, weight: .medium), .secondaryLabelColor, lines: 1, width: 444))
-    stack.addArrangedSubview(label(heading, .systemFont(ofSize: 17, weight: .semibold), .labelColor, lines: 2, width: 444))
-    for (key, value) in rows {
-        let k = label(key, .systemFont(ofSize: 12), .secondaryLabelColor, lines: 1, width: 76)
-        k.widthAnchor.constraint(equalToConstant: 76).isActive = true
-        let font: NSFont = key == whyKey ? .systemFont(ofSize: 13, weight: .medium) : key == commandKey ? .monospacedSystemFont(ofSize: 11.5, weight: .regular) : .systemFont(ofSize: 12)
-        let row = NSStackView(views: [k, label(value, font, .labelColor, lines: 3, width: 360)])
-        row.alignment = .firstBaseline; row.spacing = 8
-        stack.addArrangedSubview(row)
+/// A see-through colour that follows light and dark mode. `withAlphaComponent` alone fixes the mode it is made in.
+func faded(_ color: NSColor, _ alpha: CGFloat) -> NSColor {
+    NSColor(name: nil) { look in
+        var result = color
+        look.performAsCurrentDrawingAppearance { result = color.withAlphaComponent(alpha) }
+        return result
     }
+}
+
+/// A rounded box in a colour that follows light and dark mode.
+final class Box: NSView {
+    let fill: NSColor, radius: CGFloat
+    init(_ content: NSView, fill: NSColor, radius: CGFloat, x: CGFloat, y: CGFloat) {
+        self.fill = fill; self.radius = radius
+        super.init(frame: .zero)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: topAnchor, constant: y), content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -y),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: x), content.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -x),
+        ])
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+    }
+}
+
+func showPanel() {
+    if let look = env["OP_WHY_LOOK"] { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }   // for tests
+    let clock = DateFormatter(); clock.dateFormat = "HH:mm:ss"
+    let width: CGFloat = 520, inset: CGFloat = 18, icon: CGFloat = 40, gap: CGFloat = 12
+    let inner = width - 2 * inset, column = inner - icon - gap
+    let quiet = faded(.labelColor, 0.68)
+
+    // Who
+    let picture = NSImageView(image: appPath(parents).map { NSWorkspace.shared.icon(forFile: $0) } ?? NSImage(named: NSImage.cautionName)!)
+    picture.widthAnchor.constraint(equalToConstant: icon).isActive = true
+    picture.heightAnchor.constraint(equalToConstant: icon).isActive = true
+    let source = label(app + t(" is asking 1Password · ", " spør 1Password · ") + clock.string(from: Date()),
+                       .systemFont(ofSize: 12), quiet, lines: 1, width: column)
+    let top = NSStackView(views: [source])
+    top.spacing = 8
+    if let badge {
+        let mark = Box(label(badge.0, .systemFont(ofSize: 11, weight: .semibold), .labelColor, lines: 1, width: 200),
+                       fill: faded(badge.1, 0.3), radius: 5, x: 7, y: 2)
+        mark.widthAnchor.constraint(equalToConstant: ceil(mark.subviews[0].intrinsicContentSize.width) + 14).isActive = true
+        source.setContentHuggingPriority(.init(1), for: .horizontal)
+        source.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        top.addArrangedSubview(mark)
+    }
+    top.widthAnchor.constraint(equalToConstant: column).isActive = true
+    let who = NSStackView(views: [top, label(heading, .systemFont(ofSize: 17, weight: .semibold), .labelColor, lines: 2, width: column)])
+    who.orientation = .vertical; who.alignment = .leading; who.spacing = 2
+    let header = NSStackView(views: [picture, who])
+    header.alignment = .centerY; header.spacing = gap
+
+    // Why, and exactly what
+    let why = label(rows[0].1, .systemFont(ofSize: 14), .labelColor, lines: 3, width: inner)
+    // A word joiner after each hyphen keeps a flag on one line.
+    let text = safeArguments().replacingOccurrences(of: "-", with: "-\u{2060}")
+    let command = Box(label(text, .monospacedSystemFont(ofSize: 12, weight: .regular), .labelColor, lines: 4, width: inner - 20),
+                      fill: faded(.labelColor, 0.08), radius: 7, x: 10, y: 7)
+    command.widthAnchor.constraint(equalToConstant: inner).isActive = true
+    let stack = NSStackView(views: [header, why, command])
+    stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 11
+    stack.edgeInsets = NSEdgeInsets(top: 15, left: inset, bottom: 15, right: inset)
+
+    let details = rows.dropFirst().filter { $0.0 != commandKey }
+    if !details.isEmpty {
+        let list = NSStackView(views: details.map { key, value in
+            let k = label(key, .systemFont(ofSize: 12), quiet, lines: 1, width: 46)
+            k.widthAnchor.constraint(equalToConstant: 46).isActive = true
+            let row = NSStackView(views: [k, label(value, .systemFont(ofSize: 12), .labelColor, lines: 2, width: inner - 54)])
+            row.alignment = .firstBaseline; row.spacing = 8
+            return row
+        })
+        list.orientation = .vertical; list.alignment = .leading; list.spacing = 3
+        stack.addArrangedSubview(list)
+    }
+
     let back = NSVisualEffectView()
     back.material = .popover; back.state = .active; back.blendingMode = .behindWindow
-    back.wantsLayer = true; back.layer?.cornerRadius = 14; back.layer?.masksToBounds = true
+    back.wantsLayer = true; back.layer?.cornerRadius = 16; back.layer?.masksToBounds = true
     stack.translatesAutoresizingMaskIntoConstraints = false
     back.addSubview(stack)
     NSLayoutConstraint.activate([
         stack.topAnchor.constraint(equalTo: back.topAnchor), stack.bottomAnchor.constraint(equalTo: back.bottomAnchor),
         stack.leadingAnchor.constraint(equalTo: back.leadingAnchor), stack.trailingAnchor.constraint(equalTo: back.trailingAnchor),
-        back.widthAnchor.constraint(equalToConstant: 480),
+        back.widthAnchor.constraint(equalToConstant: width),
     ])
     let panel = Card(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.contentView = back

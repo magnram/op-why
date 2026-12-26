@@ -6,11 +6,13 @@ When a coding agent uses the 1Password CLI, the Touch ID prompt only says "Allow
 sessions running at once, you cannot tell which one is asking. `op-why` shows a small panel at the top of the screen while
 the prompt waits:
 
-![The panel shows the session title, a short reason, the command and the folder](docs/panel.png)
+![The panel shows the session title, a short reason, the command, and a label that says "Can read secrets"](docs/panel.png)
 
 - The panel shows only while the CLI is waiting, and closes when you answer. There is nothing extra to click.
 - It never takes the focus from the 1Password prompt.
 - Several requests at once get one panel each.
+- A label shows how much the command can do: **Names only**, **Can read secrets**, **Makes changes** or **Deletes**. It comes from
+  the command, not from what the caller says.
 
 ## Install
 
@@ -40,7 +42,7 @@ For agents, add a line like this to `CLAUDE.md` or `AGENTS.md`:
 
 | Setting | What it does |
 | --- | --- |
-| `OP_REASON` | The "In short" line |
+| `OP_REASON` | The sentence under the title |
 | `OP_WHY_TITLE` | The title, for agents that `op-why` does not know |
 | `OP_WHY_LANG` | `en` or `nb`. You can also write the code in `~/.config/op-why/language` |
 
@@ -57,7 +59,9 @@ that is already approved is normally done by then. A slow request can show the p
 
 - **It is not a security control.** It cannot approve or stop anything. The reason, the title and the step are the caller's own words,
   and a program can call the real CLI directly to avoid the panel. If something looks wrong, trust the command line and press Cancel.
-- It does not read secrets. It hides values after `=`, `--session` and `--otp`, and everything after `--`. Other arguments are shown as they are.
+- **The label is about this one command.** Your approval is wider: 1Password then lets the same terminal session use the CLI until it has been
+  idle for 10 minutes.
+- It does not read secrets. It hides values after `=` (except for flags that choose what to look up, such as `--fields`), `--session` and `--otp`, and everything after `--`. Other arguments are shown as they are.
 - It sends nothing over the network and keeps no log.
 - It covers the `op` command only, not browser autofill or the SSH agent.
 
