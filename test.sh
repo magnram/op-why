@@ -58,13 +58,25 @@ check "passes the exit code" "code 7" "$out"
 
 # Window. Needs a signed-in desktop.
 if [ "${SKIP_WINDOW:-}" != 1 ]; then
-  sleep 4 & target=$!
+  sleep 6 & target=$!
   OP_WHY_PICTURE="$tmp/panel.png" "$panel" "$target" vault list & window=$!
-  pause 3
+  pause 4
   check "window is open while the CLI waits" "yes" "$(alive "$window")"
   check "window was drawn" "PNG" "$(file "$tmp/panel.png")"
   wait "$target"; pause 1
   check "window closes with the CLI" "no" "$(alive "$window")"
+
+  # Placement by the prompt, on every screen. "1Password" here is an empty stand-in window.
+  swiftc "$here/tests/fake-prompt.swift" -o "$tmp/1Password"
+  screens=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.screens.count')
+  for ((n = 0; n < screens; n++)); do
+    for case in "260 above" "60 below"; do
+      sleep 20 & target=$!
+      "$panel" "$target" vault list & window=$!
+      check "screen $n: $case" "${case#* } centered" "$("$tmp/1Password" "$n" "${case% *}" "$window")"
+      kill "$target" 2>/dev/null; wait "$target" 2>/dev/null
+    done
+  done
 
   perl -e 'system("sleep 6; true")' & target=$!
   "$panel" "$target" run -- program & window=$!

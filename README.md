@@ -3,20 +3,17 @@
 See **who** is asking for your 1Password, **what** they want and **why**, before you touch the sensor.
 
 When a coding agent uses the 1Password CLI, the Touch ID prompt only says "Allow Claude to get CLI access". With several
-sessions running at once, you cannot tell which one is asking. `op-why` shows a small panel at the top of the screen while
-the prompt waits:
+sessions running at once, you cannot tell which one is asking. `op-why` shows a small panel right by the prompt while it waits:
 
-![The panel shows the session title, a short reason, the command, and a label that says "Can read secrets"](docs/panel.png)
+<img src="docs/panel.png" width="560" alt="The op-why panel above the 1Password Touch ID prompt. It shows the session title, a short reason, the command and the label Can read secrets">
+
+<sub>Put together from two pictures: a screenshot of the real prompt, with the account name covered, and the panel with example text.</sub>
 
 - The panel shows only while the CLI is waiting, and closes when you answer. There is nothing extra to click.
 - It never takes the focus from the 1Password prompt.
 - Several requests at once get one panel each.
 - A label shows how much the command can do: **Names only**, **Can read secrets**, **Makes changes** or **Deletes**. It comes from
   the command, not from what the caller says.
-
-Here it is above the real prompt, with the panel in Norwegian. The account name is covered:
-
-<img src="docs/prompt.png" width="480" alt="Screenshot: the op-why panel directly above the 1Password Touch ID prompt">
 
 ## Install
 
@@ -56,8 +53,9 @@ Claude's own files on your Mac. That format is not documented, so an update can 
 ## How it works
 
 `bin/op` starts the panel in the background and then becomes the real CLI with `exec`, so input, output and exit codes are
-unchanged. The panel looks up the parent processes, waits 0.8 seconds, and shows itself if the CLI is still running. A request
-that is already approved is normally done by then. A slow request can show the panel even when no prompt is open.
+unchanged. The panel looks up the parent processes and shows itself when the 1Password prompt is on the screen, on the same screen as the
+prompt. It finds the prompt by the name and size of its window, which needs no permission. If it finds no prompt and the CLI is still
+running after 2.5 seconds, it shows itself anyway, so a slow request can show the panel when no prompt is open.
 
 ## What it does not do
 

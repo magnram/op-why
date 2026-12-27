@@ -10,7 +10,8 @@ let opArgs = Array(argv.dropFirst(2))
 let env = ProcessInfo.processInfo.environment
 let home = NSHomeDirectory()
 let started = Date()
-let showAfter = 0.8      // an approved request is normally done before this
+let showAfter = 0.5      // an approved request is normally done before this
+let showAnyway = 2.5     // show without a prompt in sight, in case 1Password changes its window
 let hideAfter = 90.0
 
 /// Norwegian when OP_WHY_LANG or ~/.config/op-why/language says so, or when it is the first system language.
@@ -19,7 +20,7 @@ let norwegian: Bool = {
     let code = env["OP_WHY_LANG"] ?? file?.trimmingCharacters(in: .whitespacesAndNewlines) ?? Locale.preferredLanguages.first ?? "en"
     return ["nb", "nn", "no"].contains(String(code.prefix(2)))
 }()
-func t(_ english: String, _ norsk: String) -> String { norwegian ? norsk : english }
+@Sendable func t(_ english: String, _ norsk: String) -> String { norwegian ? norsk : english }
 
 // MARK: processes
 
@@ -138,7 +139,7 @@ func claudeDescription(_ parents: [Proc]) -> String? {
 
 /// The arguments, without values that can be secret: what follows `=`, `--session` and `--otp`.
 /// Flags that only choose what to look up keep their value.
-func safeArguments() -> String {
+@Sendable func safeArguments() -> String {
     let harmless: Set = ["--fields", "--vault", "--account", "--format", "--tags", "--categories"]
     var words: [String] = [], previous = ""
     for a in opArgs {
@@ -217,7 +218,7 @@ let badge: (String, NSColor)? = {
 }()
 
 /// The outermost app, such as Claude or Terminal.
-func appPath(_ parents: [Proc]) -> String? {
+@Sendable func appPath(_ parents: [Proc]) -> String? {
     for p in parents.reversed() {
         if let r = p.path.range(of: ".app/") { return p.path[..<r.lowerBound] + ".app" }
     }
@@ -275,7 +276,7 @@ final class Card: NSPanel {
 }
 
 /// Requests at the same time get a place each.
-func takeSlot() -> Int {
+@Sendable func takeSlot() -> Int {
     for i in 0..<5 {
         let fd = open(NSTemporaryDirectory() + "op-why-\(i).lock", O_CREAT | O_RDWR, 0o600)
         if fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 { return i }
@@ -284,17 +285,19 @@ func takeSlot() -> Int {
     return 0
 }
 
-func label(_ s: String, _ font: NSFont, _ color: NSColor, lines: Int, width: CGFloat) -> NSTextField {
-    let l = NSTextField(wrappingLabelWithString: s)
-    l.font = font; l.textColor = color; l.isSelectable = false
-    l.maximumNumberOfLines = lines
-    l.cell?.truncatesLastVisibleLine = true
-    l.preferredMaxLayoutWidth = width
-    return l
+@MainActor enum UI {
+    static func label(_ s: String, _ font: NSFont, _ color: NSColor, lines: Int, width: CGFloat) -> NSTextField {
+        let l = NSTextField(wrappingLabelWithString: s)
+        l.font = font; l.textColor = color; l.isSelectable = false
+        l.maximumNumberOfLines = lines
+        l.cell?.truncatesLastVisibleLine = true
+        l.preferredMaxLayoutWidth = width
+        return l
+    }
 }
 
 /// A see-through colour that follows light and dark mode. `withAlphaComponent` alone fixes the mode it is made in.
-func faded(_ color: NSColor, _ alpha: CGFloat) -> NSColor {
+@Sendable func faded(_ color: NSColor, _ alpha: CGFloat) -> NSColor {
     NSColor(name: nil) { look in
         var result = color
         look.performAsCurrentDrawingAppearance { result = color.withAlphaComponent(alpha) }
@@ -322,7 +325,38 @@ final class Box: NSView {
     }
 }
 
-func showPanel() {
+/// The 1Password prompt on the screen, in AppKit coordinates. Name, size and place of a window need no permission.
+/// Other 1Password windows are at the normal level, wider or lower than the prompt.
+@MainActor func promptFrame() -> NSRect? {
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    for w in windows where w["kCGWindowOwnerName"] as? String == "1Password" && (w["kCGWindowLayer"] as? Int ?? 0) > 0 {
+        guard let d = w["kCGWindowBounds"] as? NSDictionary, let b = CGRect(dictionaryRepresentation: d),
+              (300...520).contains(b.width), b.height >= 200 else { continue }
+        return NSRect(x: b.minX, y: NSScreen.screens[0].frame.maxY - b.maxY, width: b.width, height: b.height)
+    }
+    return nil
+}
+
+@MainActor extension UI {
+    /// The first panel goes right above the prompt, or below it when there is no room. The others go along the right edge.
+    static func place(_ size: NSSize, slot: Int) -> NSRect {
+        let prompt = promptFrame()
+        let point = prompt.map { NSPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let area = screen.visibleFrame
+        var origin = NSPoint(x: area.midX - size.width / 2, y: area.maxY - size.height - 4)
+        if slot > 0 {
+            origin = NSPoint(x: area.maxX - size.width - 10, y: origin.y - CGFloat(slot) * (size.height + 8))
+        } else if let prompt {
+            let fits = prompt.maxY + 6 + size.height <= area.maxY
+            origin.x = min(max(prompt.midX - size.width / 2, area.minX + 4), area.maxX - size.width - 4)
+            origin.y = fits ? prompt.maxY + 6 : max(prompt.minY - 6 - size.height, area.minY + 4)
+        }
+        return NSRect(origin: origin, size: size)
+    }
+}
+
+@MainActor func showPanel() {
     if let look = env["OP_WHY_LOOK"] { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }   // for tests
     let clock = DateFormatter(); clock.dateFormat = "HH:mm:ss"
     let width: CGFloat = 520, inset: CGFloat = 18, icon: CGFloat = 40, gap: CGFloat = 12
@@ -333,12 +367,12 @@ func showPanel() {
     let picture = NSImageView(image: appPath(parents).map { NSWorkspace.shared.icon(forFile: $0) } ?? NSImage(named: NSImage.cautionName)!)
     picture.widthAnchor.constraint(equalToConstant: icon).isActive = true
     picture.heightAnchor.constraint(equalToConstant: icon).isActive = true
-    let source = label(app + t(" is asking 1Password · ", " spør 1Password · ") + clock.string(from: Date()),
+    let source = UI.label(app + t(" is asking 1Password · ", " spør 1Password · ") + clock.string(from: Date()),
                        .systemFont(ofSize: 12), quiet, lines: 1, width: column)
     let top = NSStackView(views: [source])
     top.spacing = 8
     if let badge {
-        let mark = Box(label(badge.0, .systemFont(ofSize: 11, weight: .semibold), .labelColor, lines: 1, width: 200),
+        let mark = Box(UI.label(badge.0, .systemFont(ofSize: 11, weight: .semibold), .labelColor, lines: 1, width: 200),
                        fill: faded(badge.1, 0.3), radius: 5, x: 7, y: 2)
         mark.widthAnchor.constraint(equalToConstant: ceil(mark.subviews[0].intrinsicContentSize.width) + 14).isActive = true
         source.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -346,16 +380,16 @@ func showPanel() {
         top.addArrangedSubview(mark)
     }
     top.widthAnchor.constraint(equalToConstant: column).isActive = true
-    let who = NSStackView(views: [top, label(heading, .systemFont(ofSize: 17, weight: .semibold), .labelColor, lines: 2, width: column)])
+    let who = NSStackView(views: [top, UI.label(heading, .systemFont(ofSize: 17, weight: .semibold), .labelColor, lines: 2, width: column)])
     who.orientation = .vertical; who.alignment = .leading; who.spacing = 2
     let header = NSStackView(views: [picture, who])
     header.alignment = .centerY; header.spacing = gap
 
     // Why, and exactly what
-    let why = label(rows[0].1, .systemFont(ofSize: 14), .labelColor, lines: 3, width: inner)
+    let why = UI.label(rows[0].1, .systemFont(ofSize: 14), .labelColor, lines: 3, width: inner)
     // A word joiner after each hyphen keeps a flag on one line.
     let text = safeArguments().replacingOccurrences(of: "-", with: "-\u{2060}")
-    let command = Box(label(text, .monospacedSystemFont(ofSize: 12, weight: .regular), .labelColor, lines: 4, width: inner - 20),
+    let command = Box(UI.label(text, .monospacedSystemFont(ofSize: 12, weight: .regular), .labelColor, lines: 4, width: inner - 20),
                       fill: faded(.labelColor, 0.08), radius: 7, x: 10, y: 7)
     command.widthAnchor.constraint(equalToConstant: inner).isActive = true
     let stack = NSStackView(views: [header, why, command])
@@ -365,9 +399,9 @@ func showPanel() {
     let details = rows.dropFirst().filter { $0.0 != commandKey }
     if !details.isEmpty {
         let list = NSStackView(views: details.map { key, value in
-            let k = label(key, .systemFont(ofSize: 12), quiet, lines: 1, width: 46)
+            let k = UI.label(key, .systemFont(ofSize: 12), quiet, lines: 1, width: 46)
             k.widthAnchor.constraint(equalToConstant: 46).isActive = true
-            let row = NSStackView(views: [k, label(value, .systemFont(ofSize: 12), .labelColor, lines: 2, width: inner - 54)])
+            let row = NSStackView(views: [k, UI.label(value, .systemFont(ofSize: 12), .labelColor, lines: 2, width: inner - 54)])
             row.alignment = .firstBaseline; row.spacing = 8
             return row
         })
@@ -392,13 +426,15 @@ func showPanel() {
     panel.hidesOnDeactivate = false
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
     let size = back.fittingSize
-    let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens[0]
-    let area = screen.visibleFrame
-    // The 1Password prompt is in the middle of the screen. The first panel goes above it, the others along the right edge.
     let slot = takeSlot()
-    panel.setFrame(NSRect(x: slot == 0 ? area.midX - size.width / 2 : area.maxX - size.width - 10,
-                          y: area.maxY - size.height - 4 - CGFloat(slot) * (size.height + 8),
-                          width: size.width, height: size.height), display: true)
+    panel.setFrame(UI.place(size, slot: slot), display: true)
+    // Follow the prompt when it appears late or moves.
+    Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in
+        MainActor.assumeIsolated {   // timers run on the main thread
+            let frame = UI.place(size, slot: slot)
+            if promptFrame() != nil, frame != panel.frame { panel.setFrame(frame, display: true) }
+        }
+    }
     panel.orderFrontRegardless()
     shown = panel
     if let file = env["OP_WHY_PICTURE"], let rep = back.bitmapImageRepForCachingDisplay(in: back.bounds) {   // for tests
@@ -415,9 +451,12 @@ exitSource.setEventHandler { exit(0) }
 exitSource.resume()
 if kill(target, 0) != 0 { exit(0) }
 let isRun = commandWords.first == "run"
-DispatchQueue.main.asyncAfter(deadline: .now() + max(0, showAfter + started.timeIntervalSinceNow)) {
+Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { timer in
+    let waited = -started.timeIntervalSinceNow
+    guard waited >= showAfter, MainActor.assumeIsolated({ promptFrame() != nil }) || waited >= showAnyway else { return }
+    timer.invalidate()
     if isRun && hasStartedProgram(target) { exit(0) }
-    showPanel()
+    MainActor.assumeIsolated { showPanel() }
     if isRun { Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { _ in if hasStartedProgram(target) { exit(0) } } }
 }
 DispatchQueue.main.asyncAfter(deadline: .now() + hideAfter) { exit(0) }
